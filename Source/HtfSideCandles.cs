@@ -4,8 +4,10 @@ using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Threading;
 using ATAS.Indicators;
+using ATAS.Indicators.Technical;
 using OFT.Rendering.Context;
 using OFT.Rendering.Control;
 using OFT.Rendering.Tools;
@@ -35,7 +37,7 @@ public enum HtfSelectedCandleStyle { SoftTintAndOutline, SoftTintOnly, ThinOutli
 /// a self-contained chart settings popup. The popup is deliberately implemented
 /// with ATAS mouse/drawing APIs, not an unsupported native settings-window call.
 /// </summary>
-[DisplayName("HTF Side Candles Multi TF v3.3.11")]
+[DisplayName("HTF Side Candles Multi TF v3.4.0")]
 public sealed class HtfSideCandles : Indicator
 {
     private static readonly TimeSpan ClockPeriod = TimeSpan.FromSeconds(1);
@@ -67,6 +69,7 @@ public sealed class HtfSideCandles : Indicator
         public HtfSelection Timeframe;
         public int Count;
         public int ScalePercent = 100;
+        public bool ShowEmas = true;
         public GroupConfig(bool enabled, HtfSelection timeframe, int count)
         {
             Enabled = enabled; Timeframe = timeframe; Count = count;
@@ -77,8 +80,26 @@ public sealed class HtfSideCandles : Indicator
     private sealed class GroupFrame
     {
         public readonly CandleSnapshot[] Bars;
-        public GroupFrame(CandleSnapshot[] bars) => Bars = bars;
+        public readonly EmaState Emas;
+        public GroupFrame(CandleSnapshot[] bars,EmaState emas)
+        {
+            Bars=bars;
+            Emas=emas;
+        }
     }
+
+    // Computed from the subscribed timeframe's *full available history*, not
+    // from the 1..24 candles chosen for display. See the 30-day ATAS API limit.
+    private readonly record struct EmaState(
+        int ClosedBars, bool Developing,
+        decimal? Closed8, decimal? Closed24,
+        decimal? Live8, decimal? Live24);
+
+    private const int Ema8WarmupBars = 40;
+    private const int Ema24WarmupBars = 120;
+    private const int EmaLegendWidth = 126;
+    private static readonly DrawingColor Ema8Paint = DrawingColor.FromArgb(236,199,87);
+    private static readonly DrawingColor Ema24Paint = DrawingColor.FromArgb(226,232,238);
 
     private sealed class GroupFeed
     {
@@ -88,6 +109,15 @@ public sealed class HtfSideCandles : Indicator
         public Action<IndicatorCandle>? CandleChanged;
         public CandleSnapshot[] Bars = Array.Empty<CandleSnapshot>();
         public GroupFrame? Frame;
+        // Protect the cached closed-bar EMA seed against simultaneous callbacks.
+        public readonly object EmaSync = new();
+        // Native ATAS EMA engines, fed only with this subscription's HTF closes.
+        public EMA NativeEma8 = new() { Period=8 };
+        public EMA NativeEma24 = new() { Period=24 };
+        public int CalculatedBarCount;
+        public DateTime FirstCalculatedTime;
+        public DateTime LastCalculatedTime;
+        public decimal LastClosed8, LastClosed24, LastLive8, LastLive24;
         public string Status = "Loading...";
         public GroupFeed(int index) => Index = index;
     }
@@ -294,6 +324,12 @@ public sealed class HtfSideCandles : Indicator
     private static readonly DrawingColor LevelOpenColor = DrawingColor.FromArgb(90, 194, 246);
     private static readonly DrawingColor LevelLowColor = DrawingColor.FromArgb(182, 142, 252);
     private static readonly DrawingColor LevelCloseColor = DrawingColor.FromArgb(231, 240, 246);
+    // EMA overlays are OFF by default; the HTF series are already subscribed
+    // for their candles, so enabling these does not open additional feeds.
+    private bool _showEmaOverlay;
+    private bool _showEma8 = true, _showEma24 = true;
+    private bool _emaUseDeveloping = true, _allowProvisionalEmas;
+    private bool _emaSettingsPage;
     private bool _showFloatingIcon = true, _menuOpen;
     private int _iconLeft = 18, _iconTop = 16;
     private bool _iconPressed, _iconDragged;
@@ -381,31 +417,49 @@ public sealed class HtfSideCandles : Indicator
     [Range(1,24)][Display(Name="Candles", GroupName="01. TF GROUP 1", Order=3)] public int Group1Candles { get=>_configs[0].Count; set=>SetCount(0,value); }
     [Range(50,200)][Display(Name="Visual size (%)",GroupName="01. TF GROUP 1",Order=4)]
     public int Group1VisualSize { get=>_configs[0].ScalePercent; set { _configs[0].ScalePercent=Math.Clamp(value,50,200); RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show EMA for this TF",GroupName="01. TF GROUP 1",Order=5)]
+    public bool Group1Emas { get=>_configs[0].ShowEmas; set { _configs[0].ShowEmas=value; RedrawChart(); } }
     [Display(Name="Enable", GroupName="02. TF GROUP 2", Order=1)] public bool Group2Enabled { get=>_configs[1].Enabled; set=>SetEnabled(1,value); }
     [Display(Name="Timeframe", GroupName="02. TF GROUP 2", Order=2)] public HtfSelection Group2Timeframe { get=>_configs[1].Timeframe; set=>SetTf(1,value); }
     [Range(1,24)][Display(Name="Candles", GroupName="02. TF GROUP 2", Order=3)] public int Group2Candles { get=>_configs[1].Count; set=>SetCount(1,value); }
     [Range(50,200)][Display(Name="Visual size (%)",GroupName="02. TF GROUP 2",Order=4)]
     public int Group2VisualSize { get=>_configs[1].ScalePercent; set { _configs[1].ScalePercent=Math.Clamp(value,50,200); RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show EMA for this TF",GroupName="02. TF GROUP 2",Order=5)]
+    public bool Group2Emas { get=>_configs[1].ShowEmas; set { _configs[1].ShowEmas=value; RedrawChart(); } }
     [Display(Name="Enable", GroupName="03. TF GROUP 3", Order=1)] public bool Group3Enabled { get=>_configs[2].Enabled; set=>SetEnabled(2,value); }
     [Display(Name="Timeframe", GroupName="03. TF GROUP 3", Order=2)] public HtfSelection Group3Timeframe { get=>_configs[2].Timeframe; set=>SetTf(2,value); }
     [Range(1,24)][Display(Name="Candles", GroupName="03. TF GROUP 3", Order=3)] public int Group3Candles { get=>_configs[2].Count; set=>SetCount(2,value); }
     [Range(50,200)][Display(Name="Visual size (%)",GroupName="03. TF GROUP 3",Order=4)]
     public int Group3VisualSize { get=>_configs[2].ScalePercent; set { _configs[2].ScalePercent=Math.Clamp(value,50,200); RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show EMA for this TF",GroupName="03. TF GROUP 3",Order=5)]
+    public bool Group3Emas { get=>_configs[2].ShowEmas; set { _configs[2].ShowEmas=value; RedrawChart(); } }
     [Display(Name="Enable", GroupName="04. TF GROUP 4", Order=1)] public bool Group4Enabled { get=>_configs[3].Enabled; set=>SetEnabled(3,value); }
     [Display(Name="Timeframe", GroupName="04. TF GROUP 4", Order=2)] public HtfSelection Group4Timeframe { get=>_configs[3].Timeframe; set=>SetTf(3,value); }
     [Range(1,24)][Display(Name="Candles", GroupName="04. TF GROUP 4", Order=3)] public int Group4Candles { get=>_configs[3].Count; set=>SetCount(3,value); }
     [Range(50,200)][Display(Name="Visual size (%)",GroupName="04. TF GROUP 4",Order=4)]
     public int Group4VisualSize { get=>_configs[3].ScalePercent; set { _configs[3].ScalePercent=Math.Clamp(value,50,200); RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show EMA for this TF",GroupName="04. TF GROUP 4",Order=5)]
+    public bool Group4Emas { get=>_configs[3].ShowEmas; set { _configs[3].ShowEmas=value; RedrawChart(); } }
     [Display(Name="Enable", GroupName="05. TF GROUP 5", Order=1)] public bool Group5Enabled { get=>_configs[4].Enabled; set=>SetEnabled(4,value); }
     [Display(Name="Timeframe", GroupName="05. TF GROUP 5", Order=2)] public HtfSelection Group5Timeframe { get=>_configs[4].Timeframe; set=>SetTf(4,value); }
     [Range(1,24)][Display(Name="Candles", GroupName="05. TF GROUP 5", Order=3)] public int Group5Candles { get=>_configs[4].Count; set=>SetCount(4,value); }
     [Range(50,200)][Display(Name="Visual size (%)",GroupName="05. TF GROUP 5",Order=4)]
     public int Group5VisualSize { get=>_configs[4].ScalePercent; set { _configs[4].ScalePercent=Math.Clamp(value,50,200); RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show EMA for this TF",GroupName="05. TF GROUP 5",Order=5)]
+    public bool Group5Emas { get=>_configs[4].ShowEmas; set { _configs[4].ShowEmas=value; RedrawChart(); } }
     [Display(Name="Enable", GroupName="06. TF GROUP 6", Order=1)] public bool Group6Enabled { get=>_configs[5].Enabled; set=>SetEnabled(5,value); }
     [Display(Name="Timeframe", GroupName="06. TF GROUP 6", Order=2)] public HtfSelection Group6Timeframe { get=>_configs[5].Timeframe; set=>SetTf(5,value); }
     [Range(1,24)][Display(Name="Candles", GroupName="06. TF GROUP 6", Order=3)] public int Group6Candles { get=>_configs[5].Count; set=>SetCount(5,value); }
     [Range(50,200)][Display(Name="Visual size (%)",GroupName="06. TF GROUP 6",Order=4)]
     public int Group6VisualSize { get=>_configs[5].ScalePercent; set { _configs[5].ScalePercent=Math.Clamp(value,50,200); RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show EMA for this TF",GroupName="06. TF GROUP 6",Order=5)]
+    public bool Group6Emas { get=>_configs[5].ShowEmas; set { _configs[5].ShowEmas=value; RedrawChart(); } }
 
     [DefaultValue(true)]
     [Display(Name="Include live forming candle",GroupName="07. DATA & SCALE",Order=1)] public bool IncludeDevelopingCandle { get=>_includeDeveloping; set { _includeDeveloping=value; RedrawChart(); } }
@@ -551,6 +605,24 @@ public sealed class HtfSideCandles : Indicator
     [Display(Name="Selected candle highlight",GroupName="13. LEVELS",Order=10)]
     public HtfSelectedCandleStyle SelectedCandleStyle { get=>_selectedCandleStyle; set { _selectedCandleStyle=value; RedrawChart(); } }
 
+    // Enable in ATAS settings or in SET > EMA. Both curves are calculated from
+    // the real OHLC closes of the group's subscribed timeframe.
+    [DefaultValue(false)]
+    [Display(Name="Enable EMA overlay",GroupName="14. HTF EMA",Order=1)]
+    public bool ShowEmaOverlay { get=>_showEmaOverlay; set { _showEmaOverlay=value; RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show 8 EMA",GroupName="14. HTF EMA",Order=2)]
+    public bool ShowEma8 { get=>_showEma8; set { _showEma8=value; RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Show 24 EMA",GroupName="14. HTF EMA",Order=3)]
+    public bool ShowEma24 { get=>_showEma24; set { _showEma24=value; RedrawChart(); } }
+    [DefaultValue(true)]
+    [Display(Name="Use developing candle close",GroupName="14. HTF EMA",Order=4)]
+    public bool EmaUseDevelopingCandle { get=>_emaUseDeveloping; set { _emaUseDeveloping=value; RedrawChart(); } }
+    [DefaultValue(false)]
+    [Display(Name="Allow provisional EMA (short history)",GroupName="14. HTF EMA",Order=5)]
+    public bool AllowProvisionalEmas { get=>_allowProvisionalEmas; set { _allowProvisionalEmas=value; RedrawChart(); } }
+
     [Display(Name="Floating settings icon",GroupName="12. FLOATING SETTINGS",Order=1)] public bool ShowFloatingIcon { get=>_showFloatingIcon; set { _showFloatingIcon=value; if(!value) _menuOpen=false; RedrawChart(); } }
     [Range(0,2000)][Display(Name="Icon left offset (px)",GroupName="12. FLOATING SETTINGS",Order=2)] public int IconLeft { get=>_iconLeft; set { _iconLeft=Math.Clamp(value,0,2000); RedrawChart(); } }
     [Range(0,2000)][Display(Name="Icon top offset (px)",GroupName="12. FLOATING SETTINGS",Order=3)] public int IconTop { get=>_iconTop; set { _iconTop=Math.Clamp(value,0,2000); RedrawChart(); } }
@@ -630,8 +702,10 @@ public sealed class HtfSideCandles : Indicator
                 TimeFrame=NativeTf(_configs[i].Timeframe), DaysToLoad=30
             });
             feed.Subscription=subscription;
-            Action<ICandleSeriesSubscription> reloaded=s=>Capture(feed,s);
-            Action<IndicatorCandle> changed=_=>Capture(feed,subscription);
+            Action<ICandleSeriesSubscription> reloaded=s=>Capture(feed,s,true);
+            Action<IndicatorCandle> changed=_=>Capture(feed,subscription,false);
+            // New/removal events normally change the closed-candle count/time,
+            // so the cache rebuilds automatically. Reloaded always forces it.
             feed.Reloaded=reloaded; feed.CandleChanged=changed;
             subscription.OnNewCandle+=changed;
             subscription.OnCandleChanged+=changed;
@@ -663,21 +737,86 @@ public sealed class HtfSideCandles : Indicator
     private bool IsCurrent(GroupFeed feed) => !_disposed &&
         ReferenceEquals(Volatile.Read(ref _feeds[feed.Index]),feed);
 
-    private void Capture(GroupFeed feed,ICandleSeriesSubscription source)
+    // The native ATAS EMA classes calculate on the HTF subscription's Close
+    // series, not on the active chart's timeframe or the visible side-candles.
+    // A full replay is needed after any historical reload or rolling-window shift.
+    private EmaState ComputeEmas(GroupFeed feed,ICandleSeriesSubscription source,bool forceRebuild)
+    {
+        var candles=source.Candles;
+        int count=candles.Count;
+        if(count==0) return default;
+        var newest=candles[count-1];
+        var now=MarketTime;
+        bool developing=now>=newest.Time && now<newest.Time+TfDuration(_configs[feed.Index].Timeframe);
+        int closedCount=count-(developing?1:0);
+        bool rebuild=forceRebuild || count<feed.CalculatedBarCount ||
+            feed.CalculatedBarCount==0 ||
+            feed.FirstCalculatedTime!=candles[0].Time ||
+            (count==feed.CalculatedBarCount && feed.LastCalculatedTime!=newest.Time);
+        if(rebuild)
+        {
+            // The first available candle is only a seed. More history improves
+            // convergence; users cannot assume exact equality with a chart that
+            // has years of earlier candles when the API grants only 30 days.
+            feed.NativeEma8=new EMA {Period=8};
+            feed.NativeEma24=new EMA {Period=24};
+            feed.CalculatedBarCount=0;
+            feed.FirstCalculatedTime=candles[0].Time;
+        }
+        for(int i=feed.CalculatedBarCount>0?feed.CalculatedBarCount-1:0;i<count;i++)
+        {
+            // Re-running the last index on each live tick updates its value,
+            // without accidentally treating every tick as a *new* HTF bar.
+            decimal close=candles[i].Close;
+            decimal ema8=feed.NativeEma8.Calculate(i,close);
+            decimal ema24=feed.NativeEma24.Calculate(i,close);
+            if(i==count-2)
+            {
+                feed.LastClosed8=ema8;
+                feed.LastClosed24=ema24;
+            }
+            if(i==count-1)
+            {
+                feed.LastLive8=ema8;
+                feed.LastLive24=ema24;
+            }
+        }
+        feed.CalculatedBarCount=count;
+        feed.LastCalculatedTime=newest.Time;
+        // In the absence of a forming candle, the latest EMA is also closed.
+        if(!developing)
+        {
+            feed.LastClosed8=feed.LastLive8;
+            feed.LastClosed24=feed.LastLive24;
+        }
+        decimal? v8=closedCount>=8?feed.LastClosed8:null;
+        decimal? v24=closedCount>=24?feed.LastClosed24:null;
+        decimal? live8=count>=8?feed.LastLive8:null;
+        decimal? live24=count>=24?feed.LastLive24:null;
+        return new EmaState(closedCount,developing,v8,v24,live8,live24);
+    }
+
+    private void Capture(GroupFeed feed,ICandleSeriesSubscription source,bool forceRebuild)
     {
         if (!IsCurrent(feed)) return;
         try
         {
-            // Use native ATAS HTF candles, never aggregate the active chart timeframe.
-            var candles=source.Candles;
-            int first=Math.Max(0,candles.Count-48);
-            var bars=new CandleSnapshot[candles.Count-first];
-            for(int i=first;i<candles.Count;i++) bars[i-first]=new CandleSnapshot(candles[i]);
-            if(!IsCurrent(feed)) return;
-            Volatile.Write(ref feed.Bars,bars);
-            Volatile.Write(ref feed.Frame,new GroupFrame(bars));
-            Volatile.Write(ref feed.Status,bars.Length>0 ? "" :
-                (source.Loaded.IsFaulted ? "Load failed: "+source.Loaded.Exception?.GetBaseException().Message : "No HTF candles"));
+            // The ATAS provider serializes subscriptions per feed; also guard
+            // our cache against overlapping callback/reload invocations.
+            lock(feed.EmaSync)
+            {
+                if(!IsCurrent(feed)) return;
+                var candles=source.Candles;
+                int first=Math.Max(0,candles.Count-48);
+                var bars=new CandleSnapshot[candles.Count-first];
+                for(int i=first;i<candles.Count;i++) bars[i-first]=new CandleSnapshot(candles[i]);
+                var emas=ComputeEmas(feed,source,forceRebuild);
+                if(!IsCurrent(feed)) return;
+                Volatile.Write(ref feed.Bars,bars);
+                Volatile.Write(ref feed.Frame,new GroupFrame(bars,emas));
+                Volatile.Write(ref feed.Status,bars.Length>0 ? "" :
+                    (source.Loaded.IsFaulted ? "Load failed: "+source.Loaded.Exception?.GetBaseException().Message : "No HTF candles"));
+            }
         }
         catch(Exception ex)
         {
@@ -1213,6 +1352,10 @@ public sealed class HtfSideCandles : Indicator
         int groupGap=_layoutDensity == HtfLayoutDensity.Tight
             ? Math.Max(2,(int)Math.Round(_groupGap*globalScale*0.18))
             : Math.Max(4,(int)Math.Round(Math.Max(_groupGap,_minTfGroupSeparation)*globalScale));
+        bool anyEmas=_showEmaOverlay && (_showEma8 || _showEma24) && groups.Exists(g=>g.Config.ShowEmas);
+        // The EMA price labels get a dedicated gutter; never overlay the next
+        // TF's candles. When EMA is OFF the old chart layout is unchanged.
+        if(anyEmas) groupGap=Math.Max(groupGap,EmaLegendWidth);
         foreach(var g in groups)
         {
             double local=globalScale*g.Config.ScalePercent/100.0;
@@ -1224,7 +1367,7 @@ public sealed class HtfSideCandles : Indicator
         {
             int total=Math.Max(0,groups.Count-1)*groupGap;
             foreach(var g in groups) total+=DenseGroupWidth(g.VisibleCount,g.CandleWidth,g.CandleGap);
-            return total;
+            return total+(anyEmas?EmaLegendWidth:0);
         }
         int available=Math.Max(30,region.Width-_rightPadding-_shiftLeft-12);
         if(_autoFit && groups.Count>0 && TotalWidth()>available)
@@ -1520,6 +1663,8 @@ public sealed class HtfSideCandles : Indicator
                         _tinyFont,Muted,cx-14,region.Bottom-21);
                 }
             }
+            if(anyEmas && g.Config.ShowEmas)
+                DrawEmaOverlay(context,g,frameTop,bottom,p=>PriceY(g,p),region);
         }
         // Dedicated small drag grip also works when TF tags are hidden.
         if(_showMoveHandle && groups.Count>0 && groupsLeft<region.Right-60 &&
@@ -1658,6 +1803,53 @@ public sealed class HtfSideCandles : Indicator
         context.DrawLine(_mutedPen,gripX+5,gripY-4,gripX-4,gripY+5);
     }
 
+    private void DrawEmaOverlay(RenderContext context,LayoutGroup group,int frameTop,int bottom,
+        Func<decimal,int> priceY,Rectangle region)
+    {
+        if(group.Frame is not { } frame) return;
+        var ema=frame.Emas;
+        bool live=ema.Developing && _emaUseDeveloping;
+        decimal? v8=live?ema.Live8:ema.Closed8;
+        decimal? v24=live?ema.Live24:ema.Closed24;
+        bool can8=_showEma8 && v8.HasValue && (_allowProvisionalEmas||ema.ClosedBars>=Ema8WarmupBars);
+        bool can24=_showEma24 && v24.HasValue && (_allowProvisionalEmas||ema.ClosedBars>=Ema24WarmupBars);
+        if(!can8 && !can24) return;
+        int x=group.Left+group.Width+6;
+        int right=Math.Min(region.Right-3,x+EmaLegendWidth-7);
+        if(x>=right-12) return;
+        int tickEnd=Math.Min(right,x+17);
+        int labelX=tickEnd+4;
+        var pen8=new RenderPen(Ema8Paint,2f);
+        var pen24=new RenderPen(Ema24Paint,2f);
+        int y8=can8?priceY(v8!.Value):-999999;
+        int y24=can24?priceY(v24!.Value):-999999;
+        int labelY8=y8-7,labelY24=y24-7;
+        if(can8 && can24 && Math.Abs(labelY8-labelY24)<16)
+        {
+            // Relocate only the text, not the actual price tick; connect it
+            // using a tiny stem so both prices remain explicitly anchored.
+            if(labelY8<=labelY24) labelY24=labelY8+16;
+            else labelY8=labelY24+16;
+        }
+        void DrawOne(decimal value,int priceY,int labelY,string title,DrawingColor paint,RenderPen pen,bool reliable)
+        {
+            if(priceY<frameTop || priceY>bottom) return;
+            context.DrawLine(pen,x,priceY,tickEnd,priceY);
+            labelY=Math.Clamp(labelY,frameTop,Math.Max(frameTop,bottom-14));
+            if(Math.Abs(labelY+7-priceY)>2)
+                context.DrawLine(pen,tickEnd,priceY,tickEnd+2,labelY+7);
+            // ~ means insufficient historical EMA warm-up (visible only if the
+            // user explicitly enabled provisional values).
+            string prefix=reliable?title:"~"+title;
+            string label=prefix+" "+value.ToString("#,0.00##",CultureInfo.InvariantCulture);
+            context.DrawString(label,_tinyFont,paint,labelX,labelY);
+        }
+        if(can8)
+            DrawOne(v8!.Value,y8,labelY8,"8EMA",Ema8Paint,pen8,ema.ClosedBars>=Ema8WarmupBars);
+        if(can24)
+            DrawOne(v24!.Value,y24,labelY24,"24EMA",Ema24Paint,pen24,ema.ClosedBars>=Ema24WarmupBars);
+    }
+
     private void DrawGroupFrame(RenderContext context,LayoutGroup group,Rectangle rect,int index,int gap,Rectangle region,int frameTop,int bottom,Func<decimal,int> priceY,int candleWidth,int candleGap)
     {
         // Background fill is independent of separator/frame visibility.
@@ -1793,7 +1985,7 @@ public sealed class HtfSideCandles : Indicator
         context.DrawFillRectangle(_menuPen,PanelFill,_iconRect,10);
         context.DrawString("SET",_smallFont,White,_iconRect.X+6,_iconRect.Y+11);
         if(!_menuOpen){_menuRect=Rectangle.Empty;return;}
-        int menuW=290,menuH=_levelsSettingsPage?390:(_candlesSettingsPage?545:600);
+        int menuW=330,menuH=_levelsSettingsPage?390:(_candlesSettingsPage?545:(_emaSettingsPage?445:600));
         int px=Math.Min(_iconRect.Left,chart.Right-menuW-5);
         int py=_iconRect.Bottom+6;
         if(py+menuH>chart.Bottom)py=_iconRect.Top-menuH-6;
@@ -1802,10 +1994,11 @@ public sealed class HtfSideCandles : Indicator
         menuH=Math.Min(menuH,chart.Bottom-py-3);
         _menuRect=new Rectangle(px,py,menuW,menuH);
         context.DrawFillRectangle(_menuPen,PanelFill,_menuRect,12);
-        context.DrawString("HTF SIDE",_smallFont,White,px+12,py+11);
-        context.DrawString("DISPLAY",_tinyFont,(!_levelsSettingsPage && !_candlesSettingsPage)?Cyan:Muted,px+94,py+13);
+        context.DrawString("HTF SIDE",_smallFont,White,px+10,py+11);
+        context.DrawString("DISPLAY",_tinyFont,(!_levelsSettingsPage && !_candlesSettingsPage && !_emaSettingsPage)?Cyan:Muted,px+89,py+13);
         context.DrawString("LEVELS",_tinyFont,_levelsSettingsPage?Cyan:Muted,px+154,py+13);
-        context.DrawString("CANDLES",_tinyFont,_candlesSettingsPage?Cyan:Muted,px+209,py+13);
+        context.DrawString("EMA",_tinyFont,_emaSettingsPage?Cyan:Muted,px+211,py+13);
+        context.DrawString("CANDLES",_tinyFont,_candlesSettingsPage?Cyan:Muted,px+246,py+13);
         // The X hides both the settings panel and its floating SET button.
         // Restore through the standard indicator property ShowFloatingIcon.
         context.DrawString("X",_regularFont,Muted,px+menuW-22,py+9);
@@ -1817,6 +2010,11 @@ public sealed class HtfSideCandles : Indicator
         if (_candlesSettingsPage)
         {
             DrawCandlesSettings(context,px,py);
+            return;
+        }
+        if (_emaSettingsPage)
+        {
+            DrawEmaSettings(context,px,py);
             return;
         }
         int cursor=py+39;
@@ -1864,6 +2062,30 @@ public sealed class HtfSideCandles : Indicator
         if(_menuRect.Height>=38)
             context.DrawString("HIDE SET  (restore in ATAS settings)",_tinyFont,Negative,px+12,_menuRect.Bottom-23);
     }
+    private void DrawEmaSettings(RenderContext context,int px,int py)
+    {
+        string[] labels={"EMA overlay", "8 EMA", "24 EMA", "Use live candle", "Allow provisional"};
+        bool[] values={_showEmaOverlay,_showEma8,_showEma24,_emaUseDeveloping,_allowProvisionalEmas};
+        for(int i=0;i<labels.Length;i++)
+        {
+            int yy=py+44+i*30;
+            context.DrawString(labels[i],_smallFont,White,px+14,yy);
+            context.DrawString(OnOff(values[i]),_smallFont,values[i]?Cyan:Muted,px+250,yy);
+            context.DrawLine(_mutedPen,px+11,yy+22,px+316,yy+22);
+        }
+        context.DrawString("TF EMA VISIBILITY",_smallFont,Muted,px+14,py+200);
+        for(int i=0;i<_configs.Length;i++)
+        {
+            var cfg=_configs[i];
+            int yy=py+228+i*27;
+            context.DrawString($"{i+1}. {TfName(cfg.Timeframe)}",_smallFont,cfg.Enabled?White:Muted,px+15,yy);
+            context.DrawString(OnOff(cfg.ShowEmas),_smallFont,cfg.ShowEmas?Cyan:Muted,px+255,yy);
+            context.DrawLine(_mutedPen,px+11,yy+21,px+316,yy+21);
+        }
+        context.DrawString("Uses the FULL available HTF close history",_tinyFont,Muted,px+13,py+405);
+        context.DrawString("ATAS limits subscription history to 30 days",_tinyFont,Muted,px+13,py+420);
+    }
+
     private void DrawLevelsSettings(RenderContext context, int px, int py)
     {
         string[] names={ "Levels selection", "HIGH", "OPEN", "LOW", "CLOSE", "Price labels" };
@@ -2331,26 +2553,60 @@ public sealed class HtfSideCandles : Indicator
                 ShowFloatingIcon=false;
                 RaisePropertyChanged(nameof(ShowFloatingIcon));
             }
-            else if(x>=204 && x<menuRect.Width-35)
+            else if(x>=242 && x<menuRect.Width-35)
             {
                 _candlesSettingsPage=true;
                 _levelsSettingsPage=false;
+                _emaSettingsPage=false;
             }
-            else if(x>=147 && x<204)
+            else if(x>=204 && x<242)
+            {
+                _emaSettingsPage=true;
+                _candlesSettingsPage=false;
+                _levelsSettingsPage=false;
+            }
+            else if(x>=146 && x<204)
             {
                 _levelsSettingsPage=true;
                 _candlesSettingsPage=false;
+                _emaSettingsPage=false;
             }
-            else if(x>=88 && x<147)
+            else if(x>=84 && x<146)
             {
                 _levelsSettingsPage=false;
                 _candlesSettingsPage=false;
+                _emaSettingsPage=false;
             }
             return;
         }
         if(_candlesSettingsPage)
         {
             ProcessCandlesMenuClick(x,y,menuRect.Left,menuRect.Top);
+            return;
+        }
+        if (_emaSettingsPage)
+        {
+            if(y>=43 && y<43+5*30)
+            {
+                int row=(y-43)/30;
+                switch(row)
+                {
+                    case 0:ShowEmaOverlay=!ShowEmaOverlay;break;
+                    case 1:ShowEma8=!ShowEma8;break;
+                    case 2:ShowEma24=!ShowEma24;break;
+                    case 3:EmaUseDevelopingCandle=!EmaUseDevelopingCandle;break;
+                    case 4:AllowProvisionalEmas=!AllowProvisionalEmas;break;
+                }
+            }
+            else if(y>=224 && y<224+6*27)
+            {
+                int i=(y-224)/27;
+                if(i>=0 && i<_configs.Length)
+                {
+                    _configs[i].ShowEmas=!_configs[i].ShowEmas;
+                    RaisePropertyChanged($"Group{i+1}Emas");
+                }
+            }
             return;
         }
         if (_levelsSettingsPage)
