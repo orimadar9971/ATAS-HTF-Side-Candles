@@ -1,12 +1,20 @@
-# HTF Side Candles Multi-TF v3.4.1
+# HTF Side Candles Multi-TF v3.4.2
 
-## v3.4.1: Fix Windows C# compilation error CS0136
+## Current v3.4.2 visibility behavior
 
-- Renamed the local `row` variable in the EMA settings handler to `emaRow` to avoid clashing with the DISPLAY settings handler variable.
-- Native ATAS EMA 8/24 behavior is unchanged.
-- Build and ATAS runtime verification still required on Windows.
+**EMA 8/24 is enabled by default for NEW indicator instances.** Existing ATAS configurations may keep the previously saved `EMA overlay = OFF` preference. In that case, open `SET > EMA` and toggle `EMA overlay = ON` (or native settings `14. HTF EMA`). For older instances the new default alone will not overwrite saved settings.
 
-## v3.4.0: Native ATAS EMA 8 / EMA 24 on each HTF subscription
+EMA is based on the Close data of each subscribed timeframe, not the current chart's candles and not just the candles drawn on the right. The calculation uses the same recurrence as ATAS's published EMA implementation, first available Close seed. A `~` before the EMA name means fewer than 40/120 closed HTF candles are available for EMA 8/24 respectively; differences to a chart with more historical data are possible. If fewer than 8/24 HTF bars exist, a small diagnostic reports the needed count instead of inventing a value. When the price is outside the visible chart range, a subtle arrow and price appear at the top or bottom of the EMA label area.
+
+**This version is a source builder, not a precompiled DLL. It has not been built or tested against the local ATAS installation.**
+
+## v3.4.1: compiler fix (CS0136)
+
+- Fixed `CS0136` at `Source/HtfSideCandles.cs:2591`: the EMA-settings local `row` is now `emaRow`, avoiding a C# scope collision with the DISPLAY-settings local `row`.
+- No change to native ATAS EMA 8/24 calculations, subscriptions, or visualization.
+- Packaging and source reviewed statically. **Build and runtime testing requires the installed ATAS .NET 10 assemblies on Windows and has not been performed here.**
+
+## v3.4.0: Initial EMA implementation (superseded in v3.4.2)
 
 - Optional EMA **8** and **24** for every enabled TF group. Global **EMA overlay** is OFF by default; individual TF groups can be toggled independently in `SET > EMA` or the ATAS indicator settings.
 - The ATAS built-in `ATAS.Indicators.Technical.EMA` engines are fed from **that group's own subscribed timeframe Close series**. No calculation uses the active chart timeframe and no calculation depends on the 1..24 candles displayed in the side columns.
@@ -213,3 +221,14 @@ Two independent controls under `08. LAYOUT` (and in the SET > DISPLAY quick sett
 To reposition the chart-time anchor at the current viewport, switch to Screen and back to Chart time. Anchor resets to the currently visible bar when indicator is reopened or chart history is rebuilt without the old timestamp. The actual bar is never guessed if the timestamp is absent; the pinned panel stays hidden instead.
 
 Note: compact is only a layout mode, not an alteration of price scale. The existing PriceAligned default is unchanged. This is a source builder, not a precompiled DLL. Runtime behavior must be validated in ATAS with the installed libraries.
+
+## v3.4.2: EMA visibility fix
+
+- EMA overlay ON for newly added instances. Existing saved ATAS configurations can override this: use SET > EMA > EMA overlay, or native 14. HTF EMA > Enable EMA overlay.
+- 8 EMA and 24 EMA independently enabled for each TF; the overlay uses all available subscribed HTF closes, not displayed candle count and NOT the parent chart TF.
+- Calculation recurrence matches published ATAS EMA source: first Close seed and alpha=2/(period+1). It runs directly on native subscribed HTF Close snapshots to avoid detached EMA indicator lifecycle issues.
+- Short-history output is visible by default with a `~` prefix until the convergence thresholds (8EMA 40 / 24EMA 120 closed bars) are met. `~` does NOT imply the value matches an ATAS chart loaded with longer history.
+- No fabricated 8/24 EMA before 8/24 subscribed TF bars respectively: the chart displays the required count.
+- Limited to the actual historical data returned by the ATAS subscription. No guarantee of exact match to a TF chart with a longer loaded history.
+- This source builder has NOT been compiled or run against local ATAS libraries here.
+
