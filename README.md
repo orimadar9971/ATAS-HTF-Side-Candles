@@ -1,4 +1,10 @@
-# HTF Side Candles Multi-TF v3.4.2
+# HTF Side Candles Multi-TF v3.4.3
+
+## v3.4.3: In-place upgrade installer
+
+This update preserves the existing assembly identity and indicator class. The new UPDATE_EXISTING.bat / UPDATE_EXISTING.ps1 build the DLL first, discover matching HTF_Side_Candles assemblies in classic ATAS Indicators and Extensions folders, back up all old files, replace the original DLL and remove duplicate loaded copies (backups retained outside the ATAS scan folders). Close ATAS before running. A report is written to update-report.txt.
+
+Use UPDATE_EXISTING.bat from the downloadable source bundle; it is not a precompiled or signed binary. Actual Windows compilation and runtime verification are still required.
 
 ## Current v3.4.2 visibility behavior
 
