@@ -1,4 +1,10 @@
-# HTF Side Candles Multi-TF v3.4.0
+# HTF Side Candles Multi-TF v3.4.1
+
+## v3.4.1: Fix Windows C# compilation error CS0136
+
+- Renamed the local `row` variable in the EMA settings handler to `emaRow` to avoid clashing with the DISPLAY settings handler variable.
+- Native ATAS EMA 8/24 behavior is unchanged.
+- Build and ATAS runtime verification still required on Windows.
 
 ## v3.4.0: Native ATAS EMA 8 / EMA 24 on each HTF subscription
 
