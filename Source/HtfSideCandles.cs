@@ -36,7 +36,7 @@ public enum HtfSelectedCandleStyle { SoftTintAndOutline, SoftTintOnly, ThinOutli
 /// a self-contained chart settings popup. The popup is deliberately implemented
 /// with ATAS mouse/drawing APIs, not an unsupported native settings-window call.
 /// </summary>
-[DisplayName("HTF Side Candles Multi TF v3.4.2")]
+[DisplayName("HTF Side Candles Multi TF v3.4.3")]
 public sealed class HtfSideCandles : Indicator
 {
     private static readonly TimeSpan ClockPeriod = TimeSpan.FromSeconds(1);
