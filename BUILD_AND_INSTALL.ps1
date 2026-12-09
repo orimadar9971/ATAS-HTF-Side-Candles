@@ -1,2 +1,2 @@
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'UPDATE_EXISTING.ps1')
+& (Join-Path $PSScriptRoot 'UPDATE_ATAS_X.ps1')
