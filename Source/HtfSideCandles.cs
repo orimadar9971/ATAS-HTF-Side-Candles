@@ -7,7 +7,6 @@ using System.Drawing;
 using System.Globalization;
 using System.Threading;
 using ATAS.Indicators;
-using ATAS.Indicators.Technical;
 using OFT.Rendering.Context;
 using OFT.Rendering.Control;
 using OFT.Rendering.Tools;
@@ -37,7 +36,7 @@ public enum HtfSelectedCandleStyle { SoftTintAndOutline, SoftTintOnly, ThinOutli
 /// a self-contained chart settings popup. The popup is deliberately implemented
 /// with ATAS mouse/drawing APIs, not an unsupported native settings-window call.
 /// </summary>
-[DisplayName("HTF Side Candles Multi TF v3.4.1")]
+[DisplayName("HTF Side Candles Multi TF v3.4.2")]
 public sealed class HtfSideCandles : Indicator
 {
     private static readonly TimeSpan ClockPeriod = TimeSpan.FromSeconds(1);
@@ -111,13 +110,12 @@ public sealed class HtfSideCandles : Indicator
         public GroupFrame? Frame;
         // Protect the cached closed-bar EMA seed against simultaneous callbacks.
         public readonly object EmaSync = new();
-        // Native ATAS EMA engines, fed only with this subscription's HTF closes.
-        public EMA NativeEma8 = new() { Period=8 };
-        public EMA NativeEma24 = new() { Period=24 };
-        public int CalculatedBarCount;
+        // Incrementally cached EMA values for the subscribed HTF series.
+        // Only the latest two indices are recalculated for live HTF changes.
+        public decimal[] Ema8History = Array.Empty<decimal>();
+        public decimal[] Ema24History = Array.Empty<decimal>();
         public DateTime FirstCalculatedTime;
         public DateTime LastCalculatedTime;
-        public decimal LastClosed8, LastClosed24, LastLive8, LastLive24;
         public string Status = "Loading...";
         public GroupFeed(int index) => Index = index;
     }
@@ -324,11 +322,13 @@ public sealed class HtfSideCandles : Indicator
     private static readonly DrawingColor LevelOpenColor = DrawingColor.FromArgb(90, 194, 246);
     private static readonly DrawingColor LevelLowColor = DrawingColor.FromArgb(182, 142, 252);
     private static readonly DrawingColor LevelCloseColor = DrawingColor.FromArgb(231, 240, 246);
-    // EMA overlays are OFF by default; the HTF series are already subscribed
-    // for their candles, so enabling these does not open additional feeds.
-    private bool _showEmaOverlay;
+    // EMA overlays are ON for new instances. Existing ATAS saved settings
+    // may override this and can be changed in SET > EMA.
+    private bool _showEmaOverlay = true;
     private bool _showEma8 = true, _showEma24 = true;
-    private bool _emaUseDeveloping = true, _allowProvisionalEmas;
+    // Show available HTF EMA values after their minimum periods; mark them '~'
+    // until enough historical bars are available for convergence.
+    private bool _emaUseDeveloping = true, _allowProvisionalEmas = true;
     private bool _emaSettingsPage;
     private bool _showFloatingIcon = true, _menuOpen;
     private int _iconLeft = 18, _iconTop = 16;
@@ -607,7 +607,7 @@ public sealed class HtfSideCandles : Indicator
 
     // Enable in ATAS settings or in SET > EMA. Both curves are calculated from
     // the real OHLC closes of the group's subscribed timeframe.
-    [DefaultValue(false)]
+    [DefaultValue(true)]
     [Display(Name="Enable EMA overlay",GroupName="14. HTF EMA",Order=1)]
     public bool ShowEmaOverlay { get=>_showEmaOverlay; set { _showEmaOverlay=value; RedrawChart(); } }
     [DefaultValue(true)]
@@ -619,7 +619,7 @@ public sealed class HtfSideCandles : Indicator
     [DefaultValue(true)]
     [Display(Name="Use developing candle close",GroupName="14. HTF EMA",Order=4)]
     public bool EmaUseDevelopingCandle { get=>_emaUseDeveloping; set { _emaUseDeveloping=value; RedrawChart(); } }
-    [DefaultValue(false)]
+    [DefaultValue(true)]
     [Display(Name="Allow provisional EMA (short history)",GroupName="14. HTF EMA",Order=5)]
     public bool AllowProvisionalEmas { get=>_allowProvisionalEmas; set { _allowProvisionalEmas=value; RedrawChart(); } }
 
@@ -737,63 +737,84 @@ public sealed class HtfSideCandles : Indicator
     private bool IsCurrent(GroupFeed feed) => !_disposed &&
         ReferenceEquals(Volatile.Read(ref _feeds[feed.Index]),feed);
 
-    // The native ATAS EMA classes calculate on the HTF subscription's Close
-    // series, not on the active chart's timeframe or the visible side-candles.
-    // A full replay is needed after any historical reload or rolling-window shift.
+    // ATAS's published EMA indicator uses an EMA seeded by the first Close,
+    // then alpha=2/(Period+1). We apply precisely that recurrence to the
+    // NATIVE SUBSCRIBED TIMEFRAME, never to chart candles or displayed count.
+    // This avoids invoking a detached nested Indicator.Calculate(...) without
+    // the ATAS calculation lifecycle. Exact numerical equality with a longer
+    // chart history still depends on the API's available history depth.
+    private static decimal EmaNext(decimal close,decimal previous,int period)
+    {
+        decimal alpha=2.0m/(period+1);
+        return close*alpha+previous*(1m-alpha);
+    }
+
     private EmaState ComputeEmas(GroupFeed feed,ICandleSeriesSubscription source,bool forceRebuild)
     {
         var candles=source.Candles;
         int count=candles.Count;
-        if(count==0) return default;
+        if(count==0)
+        {
+            feed.Ema8History=Array.Empty<decimal>();
+            feed.Ema24History=Array.Empty<decimal>();
+            return default;
+        }
         var newest=candles[count-1];
         var now=MarketTime;
         bool developing=now>=newest.Time && now<newest.Time+TfDuration(_configs[feed.Index].Timeframe);
         int closedCount=count-(developing?1:0);
-        bool rebuild=forceRebuild || count<feed.CalculatedBarCount ||
-            feed.CalculatedBarCount==0 ||
-            feed.FirstCalculatedTime!=candles[0].Time ||
-            (count==feed.CalculatedBarCount && feed.LastCalculatedTime!=newest.Time);
+        var ema8=feed.Ema8History;
+        var ema24=feed.Ema24History;
+        int oldLength=ema8.Length;
+        bool rebuild=forceRebuild || oldLength==0 || oldLength>count ||
+            ema24.Length!=oldLength || feed.FirstCalculatedTime!=candles[0].Time ||
+            (oldLength==count && feed.LastCalculatedTime!=newest.Time) ||
+            count>oldLength+2;
         if(rebuild)
         {
-            // The first available candle is only a seed. More history improves
-            // convergence; users cannot assume exact equality with a chart that
-            // has years of earlier candles when the API grants only 30 days.
-            feed.NativeEma8=new EMA {Period=8};
-            feed.NativeEma24=new EMA {Period=24};
-            feed.CalculatedBarCount=0;
-            feed.FirstCalculatedTime=candles[0].Time;
+            ema8=new decimal[count];
+            ema24=new decimal[count];
+            ema8[0]=candles[0].Close;
+            ema24[0]=candles[0].Close;
+            for(int i=1;i<count;i++)
+            {
+                decimal close=candles[i].Close;
+                ema8[i]=EmaNext(close,ema8[i-1],8);
+                ema24[i]=EmaNext(close,ema24[i-1],24);
+            }
         }
-        for(int i=feed.CalculatedBarCount>0?feed.CalculatedBarCount-1:0;i<count;i++)
+        else
         {
-            // Re-running the last index on each live tick updates its value,
-            // without accidentally treating every tick as a *new* HTF bar.
-            decimal close=candles[i].Close;
-            decimal ema8=feed.NativeEma8.Calculate(i,close);
-            decimal ema24=feed.NativeEma24.Calculate(i,close);
-            if(i==count-2)
+            if(oldLength<count)
             {
-                feed.LastClosed8=ema8;
-                feed.LastClosed24=ema24;
+                Array.Resize(ref ema8,count);
+                Array.Resize(ref ema24,count);
             }
-            if(i==count-1)
+            // Refresh the previous bar as well: its final close may change
+            // between the last tick of the old bar and creation of a new bar.
+            int start=Math.Max(1,Math.Min(oldLength-1,count-2));
+            for(int i=start;i<count;i++)
             {
-                feed.LastLive8=ema8;
-                feed.LastLive24=ema24;
+                decimal close=candles[i].Close;
+                ema8[i]=EmaNext(close,ema8[i-1],8);
+                ema24[i]=EmaNext(close,ema24[i-1],24);
+            }
+            if(count==1)
+            {
+                ema8[0]=candles[0].Close;
+                ema24[0]=candles[0].Close;
             }
         }
-        feed.CalculatedBarCount=count;
+        feed.Ema8History=ema8;
+        feed.Ema24History=ema24;
+        feed.FirstCalculatedTime=candles[0].Time;
         feed.LastCalculatedTime=newest.Time;
-        // In the absence of a forming candle, the latest EMA is also closed.
-        if(!developing)
-        {
-            feed.LastClosed8=feed.LastLive8;
-            feed.LastClosed24=feed.LastLive24;
-        }
-        decimal? v8=closedCount>=8?feed.LastClosed8:null;
-        decimal? v24=closedCount>=24?feed.LastClosed24:null;
-        decimal? live8=count>=8?feed.LastLive8:null;
-        decimal? live24=count>=24?feed.LastLive24:null;
-        return new EmaState(closedCount,developing,v8,v24,live8,live24);
+        int closedIndex=closedCount-1;
+        decimal? closed8=closedCount>=8?ema8[closedIndex]:null;
+        decimal? closed24=closedCount>=24?ema24[closedIndex]:null;
+        decimal? live8=count>=8?ema8[count-1]:null;
+        decimal? live24=count>=24?ema24[count-1]:null;
+        return new EmaState(closedCount,developing,closed8,closed24,live8,live24);
     }
 
     private void Capture(GroupFeed feed,ICandleSeriesSubscription source,bool forceRebuild)
@@ -1813,7 +1834,18 @@ public sealed class HtfSideCandles : Indicator
         decimal? v24=live?ema.Live24:ema.Closed24;
         bool can8=_showEma8 && v8.HasValue && (_allowProvisionalEmas||ema.ClosedBars>=Ema8WarmupBars);
         bool can24=_showEma24 && v24.HasValue && (_allowProvisionalEmas||ema.ClosedBars>=Ema24WarmupBars);
-        if(!can8 && !can24) return;
+        if(!can8 && !can24)
+        {
+            int statusX=group.Left+group.Width+6;
+            if(statusX<region.Right-38)
+            {
+                int minNeeded=(_showEma8 && !ema.Closed8.HasValue)?8:
+                    (_showEma24 && !ema.Closed24.HasValue)?24:0;
+                string message=minNeeded>0 ? $"EMA: {ema.ClosedBars}/{minNeeded} HTF bars" : "EMA: history limited";
+                context.DrawString(message,_tinyFont,Muted,statusX,Math.Min(bottom-13,frameTop+19));
+            }
+            return;
+        }
         int x=group.Left+group.Width+6;
         int right=Math.Min(region.Right-3,x+EmaLegendWidth-7);
         if(x>=right-12) return;
@@ -1831,23 +1863,34 @@ public sealed class HtfSideCandles : Indicator
             if(labelY8<=labelY24) labelY24=labelY8+16;
             else labelY8=labelY24+16;
         }
-        void DrawOne(decimal value,int priceY,int labelY,string title,DrawingColor paint,RenderPen pen,bool reliable)
+        void DrawOne(decimal value,int valueY,int labelY,string title,DrawingColor paint,RenderPen pen,bool reliable,int lineIndex)
         {
-            if(priceY<frameTop || priceY>bottom) return;
-            context.DrawLine(pen,x,priceY,tickEnd,priceY);
-            labelY=Math.Clamp(labelY,frameTop,Math.Max(frameTop,bottom-14));
-            if(Math.Abs(labelY+7-priceY)>2)
-                context.DrawLine(pen,tickEnd,priceY,tickEnd+2,labelY+7);
-            // ~ means insufficient historical EMA warm-up (visible only if the
-            // user explicitly enabled provisional values).
+            // ~ indicates a limited history seed; it must not be mistaken for
+            // a guaranteed exact value from a chart with a longer history.
             string prefix=reliable?title:"~"+title;
-            string label=prefix+" "+value.ToString("#,0.00##",CultureInfo.InvariantCulture);
-            context.DrawString(label,_tinyFont,paint,labelX,labelY);
+            string amount=value.ToString("#,0.00##",CultureInfo.InvariantCulture);
+            if(valueY<frameTop || valueY>bottom)
+            {
+                // Keep a small, explicit hint instead of silently hiding EMA
+                // values that are just outside the current chart price range.
+                int edgeY=valueY<frameTop ? frameTop+3+lineIndex*14 : bottom-28+lineIndex*14;
+                context.DrawString(prefix+(valueY<frameTop?" ↑ ":" ↓ ")+amount,
+                    _tinyFont,paint,labelX,Math.Clamp(edgeY,frameTop,Math.Max(frameTop,bottom-13)));
+                return;
+            }
+            context.DrawLine(pen,x,valueY,tickEnd,valueY);
+            labelY=Math.Clamp(labelY,frameTop,Math.Max(frameTop,bottom-14));
+            if(Math.Abs(labelY+7-valueY)>2)
+                context.DrawLine(pen,tickEnd,valueY,tickEnd+2,labelY+7);
+            context.DrawString(prefix+" "+amount,_tinyFont,paint,labelX,labelY);
         }
         if(can8)
-            DrawOne(v8!.Value,y8,labelY8,"8EMA",Ema8Paint,pen8,ema.ClosedBars>=Ema8WarmupBars);
+            DrawOne(v8!.Value,y8,labelY8,"8EMA",Ema8Paint,pen8,ema.ClosedBars>=Ema8WarmupBars,0);
         if(can24)
-            DrawOne(v24!.Value,y24,labelY24,"24EMA",Ema24Paint,pen24,ema.ClosedBars>=Ema24WarmupBars);
+            DrawOne(v24!.Value,y24,labelY24,"24EMA",Ema24Paint,pen24,ema.ClosedBars>=Ema24WarmupBars,1);
+        else if(_showEma24 && ema.ClosedBars<24)
+            context.DrawString($"24EMA {ema.ClosedBars}/24 HTF",_tinyFont,Muted,
+                labelX,Math.Min(bottom-13,frameTop+19));
     }
 
     private void DrawGroupFrame(RenderContext context,LayoutGroup group,Rectangle rect,int index,int gap,Rectangle region,int frameTop,int bottom,Func<decimal,int> priceY,int candleWidth,int candleGap)
@@ -2082,8 +2125,8 @@ public sealed class HtfSideCandles : Indicator
             context.DrawString(OnOff(cfg.ShowEmas),_smallFont,cfg.ShowEmas?Cyan:Muted,px+255,yy);
             context.DrawLine(_mutedPen,px+11,yy+21,px+316,yy+21);
         }
-        context.DrawString("Uses the FULL available HTF close history",_tinyFont,Muted,px+13,py+405);
-        context.DrawString("ATAS limits subscription history to 30 days",_tinyFont,Muted,px+13,py+420);
+        context.DrawString("~ = not fully converged (short HTF history)",_tinyFont,Muted,px+13,py+405);
+        context.DrawString("EMA source: subscribed TF, not chart TF",_tinyFont,Muted,px+13,py+420);
     }
 
     private void DrawLevelsSettings(RenderContext context, int px, int py)
