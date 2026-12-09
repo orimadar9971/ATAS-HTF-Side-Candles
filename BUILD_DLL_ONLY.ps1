@@ -15,7 +15,7 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
 $tfm = 'net10.0-windows'
 Write-Host "ATAS libraries: $atas"
 Write-Host "Target framework: $tfm"
-Write-Host 'Building HTF Side Candles Multi TF v3.4.1 (multi-TF EMA)...'
+Write-Host 'Building HTF Side Candles Multi TF v3.4.2 (multi-TF EMA)...'
 $buildArgs = @('build', $project, '-c', 'Release', '-f', $tfm, "-p:ATAS_BASE=$atas", '--nologo')
 & dotnet @buildArgs 2>&1 | Tee-Object -FilePath $log
 if ($LASTEXITCODE -ne 0) { throw "Build failed. Log: $log" }
