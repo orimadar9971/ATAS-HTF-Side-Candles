@@ -1,4 +1,4 @@
-# HTF Side Candles Multi-TF v3.4.3
+# HTF Side Candles Multi-TF v3.4.4 | ATAS X (Windows)
 
 ## v3.4.3: In-place upgrade installer
 
@@ -238,3 +238,8 @@ Note: compact is only a layout mode, not an alteration of price scale. The exist
 - Limited to the actual historical data returned by the ATAS subscription. No guarantee of exact match to a TF chart with a longer loaded history.
 - This source builder has NOT been compiled or run against local ATAS libraries here.
 
+
+
+## ATAS X Windows installer
+
+Run `UPDATE_ATAS_X.bat` to build and update only `%APPDATA%\ATAS X\Indicators`. It backs up existing DLLs and does not modify classic ATAS folders. The previous v3.4.3 updater was classic-only. The same `net10.0-windows` build is supported by ATAS X through its documented compatible WPF type conversion. See [ATAS X details](https://docs.atas.net/en/publishing/atas-x.html).
