@@ -1,0 +1,18 @@
+# .NET output
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.cache
+# Local logs and output
+build.log
+*.log
+Output/
+*.dll
+*.pdb
+*.zip
+# OS
+Thumbs.db
+.DS_Store
