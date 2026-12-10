@@ -2,8 +2,8 @@
 setlocal
 cd /d "%~dp0"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0BUILD_DLL_ONLY.ps1"
-set "BUILD_EXIT_CODE=%ERRORLEVEL%"
+set "CODE=%ERRORLEVEL%"
 echo.
-if not "%BUILD_EXIT_CODE%"=="0" echo Build FAILED. See build.log for details.
+if not "%CODE%"=="0" echo BUILD FAILED. See build.log.
 pause
-exit /b %BUILD_EXIT_CODE%
+exit /b %CODE%
