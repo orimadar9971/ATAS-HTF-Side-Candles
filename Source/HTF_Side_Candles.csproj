@@ -7,10 +7,14 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>HTF_Side_Candles</AssemblyName>
-    <Version>3.3.11</Version>
+    <Version>3.4.11</Version>
     <ATAS_BASE Condition="'$(ATAS_BASE)' == ''">C:\Program Files (x86)\ATAS Platform</ATAS_BASE>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="ATAS.Indicators.Technical">
+      <HintPath>$(ATAS_BASE)\ATAS.Indicators.Technical.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="ATAS.Indicators">
       <HintPath>$(ATAS_BASE)\ATAS.Indicators.dll</HintPath>
       <Private>false</Private>

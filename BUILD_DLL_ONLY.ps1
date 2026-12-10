@@ -4,7 +4,10 @@ $project = Join-Path $root 'Source\HTF_Side_Candles.csproj'
 $log = Join-Path $root 'build.log'
 $atas = 'C:\Program Files (x86)\ATAS Platform'
 if (-not (Test-Path (Join-Path $atas 'ATAS.Indicators.dll'))) {
-    $atas = Read-Host 'ATAS installation folder (folder containing ATAS.Indicators.dll)'
+    $atas = Join-Path $env:ProgramFiles 'ATAS X'
+    if (-not (Test-Path (Join-Path $atas 'ATAS.Indicators.dll'))) {
+        $atas = Read-Host 'ATAS or ATAS X installation folder (containing ATAS.Indicators.dll)'
+    }
 }
 if (-not (Test-Path (Join-Path $atas 'ATAS.Indicators.dll'))) {
     throw "ATAS.Indicators.dll not found: $atas"
@@ -15,7 +18,7 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
 $tfm = 'net10.0-windows'
 Write-Host "ATAS libraries: $atas"
 Write-Host "Target framework: $tfm"
-Write-Host 'Building HTF Side Candles Multi TF v3.3.11 (no EMA)...'
+Write-Host 'Building HTF Side Candles Multi TF v3.4.11 (multi-TF EMA)...'
 $buildArgs = @('build', $project, '-c', 'Release', '-f', $tfm, "-p:ATAS_BASE=$atas", '--nologo')
 & dotnet @buildArgs 2>&1 | Tee-Object -FilePath $log
 if ($LASTEXITCODE -ne 0) { throw "Build failed. Log: $log" }

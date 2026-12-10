@@ -1,52 +1,39 @@
-# HTF Side Candles for ATAS
+# HTF Side Candles for ATAS X
 
-Multi-timeframe candlestick overlay for ATAS. Display multiple higher or lower timeframe candle groups beside a chart, choose individual candles, and optionally project their Open, High, Low and Close prices onto the main chart.
+**Version 3.4.11** | Multi-timeframe candlestick overlay for ATAS X on Windows.
 
-> **Status:** Community source distribution for v3.3.11. This package has **not** been independently audited or compiled/tested in a running ATAS installation by the publisher of this GitHub-ready package. Test on a separate chart and avoid using it during active trading until verified on your own setup.
+Display several timeframe candle groups next to the active chart, with independent countdown timers, configurable EMA 8/24 markers, and optional OHLC levels. The indicator uses ATAS timeframe subscriptions; EMA calculations use the candles of each **selected timeframe**, not the timeframe of the host chart and not the small number of HTF candles visible on screen.
 
-## Features
+## Highlights
 
-- Up to six simultaneous timeframe groups, selected through a two-row, hover-to-reveal chooser.
-- Native timeframe subscriptions from ATAS, including developing candles.
-- Per-timeframe countdown timers and optional perimeter progress indicators on labels.
-- Configurable candle bodies, borders, wicks, spacing, labels, dividers and backgrounds.
-- Price-aligned and alternate readability-focused display modes (alternate modes are *not* price-axis aligned).
-- Select an HTF candle to draw optional O/H/L/C levels on the main chart; the indicator may omit a line if the main chart lacks sufficient history to identify its origin.
-- Horizontal placement and resizing, compact layout, SET settings, and floating MOVE affordance.
-- No EMA calculations.
+- **Multi-TF candles:** Up to six separately configured groups with adjustable timeframe, candle count, size, spacing and positioning.
+- **EMA 8 / EMA 24:** Separate values for each TF, with white 8EMA and orange 24EMA markers at their price levels. Select **OHLC4 or Close** input, and show or hide numeric prices (prices can display without decimals).
+- **Cross-aware timers:** Optional green timer when EMA 8 > EMA 24, red when EMA 8 < EMA 24. Timer progress can fill or drain.
+- **Timer styles:** Separate, Combined Pill, Circular Ring, Minimal Bar or Compact Dot Pill; timer size is configurable.
+- **Integrated settings:** SET control sits beside the timeframe chooser rather than floating separately.
+- **Candle and levels controls:** Custom candle colors/wicks/borders, visibility, group layout, and selectable HTF O/H/L/C reference lines.
+- **Less clutter in v3.4.11:** Removed the duplicate `8 24` legend shown below timeframe timers. Price markers remain at their intended price positions.
 
-More detailed feature-by-feature notes are preserved in [original release notes](docs/ORIGINAL_NOTES.md).
+## Install (ATAS X on Windows)
 
-## Requirements
+Requires a compatible ATAS X installation, local ATAS assemblies and a Windows .NET 10 SDK.
 
-- Windows and a compatible ATAS installation with its required assemblies installed locally.
-- .NET 10 SDK (`net10.0-windows`).
-- The project references ATAS libraries from the locally installed ATAS Platform folder. **ATAS DLLs are not redistributed here.**
+1. Download the source ZIP for this version or clone the repository.
+2. Run **`UPDATE_ATAS_X.bat`** to compile and copy the DLL to `%APPDATA%\ATAS X\Indicators`. The script backs up existing DLL files and writes `atas-x-install-report.txt`.
+3. Confirm the loaded indicator identifies itself as **HTF Side Candles Multi TF v3.4.11**. ATAS X may need an indicator reload or restart after copying.
 
-## Build without installing
+To build without installing, run **`BUILD_DLL_ONLY.bat`**. The result is placed at `Output/HTF_Side_Candles.dll`. You can add that DLL manually through ATAS X.
 
-1. Download the repository using **Code > Download ZIP** and extract it.
-2. Close ATAS while testing replacement DLLs.
-3. Run `BUILD_DLL_ONLY.bat` in the repository root.
-4. The compiled DLL is copied to `Output/HTF_Side_Candles.dll` if the build succeeds.
+**Important:** `INSTALL_TO_DISK_OK` or `COPY VERIFIED` confirms the DLL was written to disk, not that the running ATAS X chart has reloaded it. The installer may run while ATAS X is open, but active in-memory assemblies are outside the installer's control. If Windows locks the DLL, complete the pending update after closing ATAS X using `APPLY_PENDING_AFTER_CLOSE.bat`.
 
-The script locates ATAS in `C:\Program Files (x86)\ATAS Platform`, or asks for the installation folder. It creates `build.log` locally and does not copy the resulting DLL into the ATAS indicators directory.
+## EMA validation
 
-## Build and install automatically
+Compare EMA against the same symbol/contract, selected timeframe, session configuration and input type in a normal ATAS chart. `Close` and `OHLC4` can produce different values, as can different available history. The source includes an optional provisional marker for short warm-up history; treat it as an approximation.
 
-Run `BUILD_AND_INSTALL.bat` from the repository root. After a successful build it backs up the previous DLL (if any) and copies the new one into the current user's ATAS indicators directory. **Review the PowerShell script before running it**, especially if your ATAS installation uses a custom path.
+For labels that represent price, choose the price-aligned scale and marker placement. Other display scales intentionally prioritize readability and may not map to the main chart's price axis.
 
-## What to check before reporting a bug
+## Build and verification status
 
-- ATAS version and .NET SDK version
-- Chart symbol, main-chart timeframe, and enabled HTF groups
-- Whether the problem occurs during move/resize, timeframe change or historical scrolling
-- `build.log` for compilation failures; ATAS logs for runtime crashes
+The source package matches v3.4.11. Full Windows compilation and live visual verification for this release have **not** been independently confirmed in this repository. Evaluate on a test chart first, especially before using it during live trading. This project is an independent custom indicator, not an official ATAS release.
 
-Please remove account information, trading details and personal data before sharing logs publicly.
-
-## Source, redistribution and licensing
-
-This repository makes the source visible for inspection. **No license has been selected or granted as part of this package.** Publishing a repository does not automatically give others permission to redistribute or modify it. The repository owner should choose and add an appropriate `LICENSE` file before inviting contributions or permitting reuse.
-
-This is an independent third-party project and is not presented as an official ATAS product.
+See [CHANGELOG.md](CHANGELOG.md) for version highlights and [SECURITY.md](SECURITY.md) for reporting issues.
